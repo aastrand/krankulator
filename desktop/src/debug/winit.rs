@@ -108,7 +108,14 @@ impl DebugUi {
         let raw_input = self.state.take_egui_input(window);
         #[allow(deprecated)]
         let full_output = self.ctx.run(raw_input, |ctx| {
-            common::build_ui(ctx, snapshot, sprite_textures, nt_textures, pt_textures);
+            common::build_ui(
+                ctx,
+                snapshot,
+                sprite_textures,
+                nt_textures,
+                pt_textures,
+                common::PANEL_WIDTH,
+            );
         });
 
         self.state

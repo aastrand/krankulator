@@ -23,16 +23,17 @@ pub fn build_ui(
     sprite_textures: &HashMap<u8, egui::TextureHandle>,
     nt_textures: &[egui::TextureHandle],
     pt_textures: &[egui::TextureHandle],
+    panel_width: f32,
 ) {
     egui::SidePanel::left("debug_left")
-        .exact_width(PANEL_WIDTH)
+        .exact_width(panel_width)
         .resizable(false)
         .show(ctx, |ui| {
             draw_left_panel(ui, snapshot, nt_textures, pt_textures, sprite_textures);
         });
 
     egui::SidePanel::right("debug_right")
-        .exact_width(PANEL_WIDTH)
+        .exact_width(panel_width)
         .resizable(false)
         .show(ctx, |ui| {
             draw_right_panel(ui, snapshot);

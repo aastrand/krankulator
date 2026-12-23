@@ -252,26 +252,35 @@ impl GtkPixelsIOHandler {
                     return glib::Propagation::Stop;
                 };
                 let alloc = area.allocation();
-                render_gl(
-                    gl_ctx,
-                    &buf.borrow(),
-                    alloc.width() as u32,
-                    alloc.height() as u32,
-                    pp.get(),
-                    sl.get(),
-                    car.get(),
-                );
+                // GTK allocations are in logical units, but OpenGL uses framebuffer pixels.
+                let scale_factor = area.scale_factor() as u32;
+                let framebuffer_size = [
+                    alloc.width() as u32 * scale_factor,
+                    alloc.height() as u32 * scale_factor,
+                ];
+                let draw_game = |gl_ctx: &mut GlContext, game_x| {
+                    render_gl(
+                        gl_ctx,
+                        &buf.borrow(),
+                        game_x,
+                        framebuffer_size[1],
+                        pp.get(),
+                        sl.get(),
+                        car.get(),
+                    );
+                };
                 if da.get() {
                     let mut dui_ref = dui.borrow_mut();
                     let debug_ui = dui_ref.get_or_insert_with(|| DebugUi::new(&gl_ctx.gl));
                     let dsnap_ref = dsnap.borrow();
                     if let Some(snapshot) = dsnap_ref.as_ref() {
                         debug_ui.render(
-                            &gl_ctx.gl,
                             snapshot,
-                            alloc.width() as u32,
-                            alloc.height() as u32,
+                            framebuffer_size,
+                            scale_factor as f32,
+                            |game_x| draw_game(gl_ctx, game_x),
                         );
+                        return glib::Propagation::Stop;
                     }
                 } else {
                     let mut dui_ref = dui.borrow_mut();
@@ -279,6 +288,7 @@ impl GtkPixelsIOHandler {
                         old.destroy();
                     }
                 }
+                draw_game(gl_ctx, 0..framebuffer_size[0] as i32);
                 glib::Propagation::Stop
             });
         }
@@ -605,10 +615,11 @@ fn compute_viewport(
 ) -> (i32, i32, i32, i32) {
     let scale_x = win_w / display_w;
     let scale_y = win_h / display_h;
-    let scale = if integer_scaling {
-        scale_x.min(scale_y).floor().max(1.0)
+    let fit = scale_x.min(scale_y);
+    let scale = if integer_scaling && fit >= 1.0 {
+        fit.floor()
     } else {
-        scale_x.min(scale_y)
+        fit
     };
     let vp_w = display_w * scale;
     let vp_h = display_h * scale;
@@ -620,7 +631,7 @@ fn compute_viewport(
 fn render_gl(
     ctx: &mut GlContext,
     rgba: &[u8],
-    win_w: u32,
+    game_x: std::ops::Range<i32>,
     win_h: u32,
     integer_scaling: bool,
     scanlines: bool,
@@ -629,6 +640,12 @@ fn render_gl(
     let gl = &ctx.gl;
     let state = &ctx.state;
     unsafe {
+        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+        if game_x.is_empty() || win_h == 0 {
+            return;
+        }
+
         gl.use_program(Some(state.program));
         gl.bind_vertex_array(Some(state.vao));
         gl.active_texture(glow::TEXTURE0);
@@ -671,18 +688,14 @@ fn render_gl(
 
         let disp_w = display_width(correct_aspect_ratio);
         let (vp_x, vp_y, vp_w, vp_h) = compute_viewport(
-            win_w as f32,
+            (game_x.end - game_x.start) as f32,
             win_h as f32,
             disp_w,
             NES_TEX_HEIGHT,
             integer_scaling,
         );
 
-        gl.clear_color(0.0, 0.0, 0.0, 1.0);
-        gl.viewport(0, 0, win_w as i32, win_h as i32);
-        gl.clear(glow::COLOR_BUFFER_BIT);
-
-        gl.viewport(vp_x, vp_y, vp_w, vp_h);
+        gl.viewport(game_x.start + vp_x, vp_y, vp_w, vp_h);
         gl.uniform_2_f32(Some(&state.u_output_size), vp_w as f32, vp_h as f32);
         gl.uniform_2_f32(
             Some(&state.u_texture_size),
