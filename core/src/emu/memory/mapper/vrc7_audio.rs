@@ -628,9 +628,8 @@ impl Vrc7Audio {
         }
         let updated = self.slot_key_status ^ new_status;
         if updated != 0 {
-            for i in 0..NUM_CHANNELS * 2 {
+            for (i, slot) in self.slots.iter_mut().enumerate() {
                 if updated & (1 << i) != 0 {
-                    let slot = &mut self.slots[i];
                     if new_status & (1 << i) != 0 {
                         slot.key_flag = true;
                         slot.eg_state = EgState::Damp;

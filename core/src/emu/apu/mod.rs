@@ -303,9 +303,7 @@ impl APU {
         self.half_clock = false;
         self.expansion_audio = 0.0;
         self.audio_filter.reset();
-        for s in &mut self.sample_buffer {
-            *s = 0.0;
-        }
+        self.sample_buffer.fill(0.0);
     }
 
     // Public API for UI to control per-channel mute without touching $4015

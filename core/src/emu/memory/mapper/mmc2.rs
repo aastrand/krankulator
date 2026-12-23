@@ -289,10 +289,8 @@ impl MemoryMapper for MMC2Mapper {
             unsafe { std::slice::from_raw_parts(self.cpu_ram_ptr, CPU_RAM_SIZE as usize) };
         w.write_bytes(cpu_ram);
         w.write_u8(self.prg_bank_idx as u8);
-        for half in 0..2 {
-            for latch in 0..2 {
-                w.write_u8(self.chr_regs[half][latch] as u8);
-            }
+        for reg in self.chr_regs.as_flattened() {
+            w.write_u8(*reg as u8);
         }
         w.write_u8(self.latches[0] as u8);
         w.write_u8(self.latches[1] as u8);
@@ -308,10 +306,8 @@ impl MemoryMapper for MMC2Mapper {
             unsafe { std::slice::from_raw_parts_mut(self.cpu_ram_ptr, CPU_RAM_SIZE as usize) };
         r.read_bytes_into(cpu_ram)?;
         self.prg_bank_idx = r.read_u8()? as usize;
-        for half in 0..2 {
-            for latch in 0..2 {
-                self.chr_regs[half][latch] = r.read_u8()? as usize;
-            }
+        for reg in self.chr_regs.as_flattened_mut() {
+            *reg = r.read_u8()? as usize;
         }
         self.latches[0] = r.read_u8()? as usize;
         self.latches[1] = r.read_u8()? as usize;

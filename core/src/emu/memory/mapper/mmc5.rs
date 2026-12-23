@@ -1248,19 +1248,19 @@ impl MemoryMapper for MMC5Mapper {
         r.read_bytes_into(&mut *self.internal_ram)?;
 
         self.prg_mode = r.read_u8()?;
-        for i in 0..5 {
-            self.prg_bank_regs[i] = r.read_u8()?;
+        for bank in &mut self.prg_bank_regs {
+            *bank = r.read_u8()?;
         }
         self.ram_protect_1 = r.read_u8()?;
         self.ram_protect_2 = r.read_u8()?;
         r.read_bytes_into(&mut *self.prg_ram)?;
 
         self.chr_mode = r.read_u8()?;
-        for i in 0..8 {
-            self.chr_bank_a[i] = r.read_u16()?;
+        for bank in &mut self.chr_bank_a {
+            *bank = r.read_u16()?;
         }
-        for i in 0..4 {
-            self.chr_bank_b[i] = r.read_u16()?;
+        for bank in &mut self.chr_bank_b {
+            *bank = r.read_u16()?;
         }
         self.chr_upper_bits = r.read_u8()?;
         self.large_sprites = r.read_bool()?;

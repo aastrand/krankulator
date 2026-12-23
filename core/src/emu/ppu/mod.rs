@@ -1597,11 +1597,7 @@ impl PPU {
         }
 
         let (bg_pixel, _) = self.visible_background_pixel(mem, dot);
-        if bg_pixel == 0 {
-            return false;
-        }
-
-        true
+        bg_pixel != 0
     }
 
     pub fn vblank_nmi_is_enabled(&self) -> bool {
