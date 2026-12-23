@@ -171,6 +171,9 @@ pub struct GtkPixelsIOHandler {
     toggle_pause_flag: Rc<Cell<bool>>,
     debug_active: Rc<Cell<bool>>,
     debug_snapshot: Rc<RefCell<Option<DebugSnapshot>>>,
+    size_before_debug: Option<(i32, i32)>,
+    hyprland_wayland: bool,
+    resize_hint_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     frame_clock_mode: bool,
     frame_time_cell: Rc<Cell<f64>>,
     combined_ff: Rc<Cell<bool>>,
@@ -180,6 +183,9 @@ impl GtkPixelsIOHandler {
     pub fn new(_width: u32, _height: u32, rom_name: &str, settings: &mut Settings) -> Self {
         suppress_gtk_warnings();
         gtk::init().expect("Failed to initialize GTK");
+        let hyprland_wayland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+            && gdk::Display::default()
+                .is_some_and(|display| display.type_().name() == "GdkWaylandDisplay");
 
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         let (win_w, win_h) =
@@ -463,6 +469,9 @@ impl GtkPixelsIOHandler {
             toggle_pause_flag,
             debug_active,
             debug_snapshot,
+            size_before_debug: None,
+            hyprland_wayland,
+            resize_hint_timeout: Rc::new(RefCell::new(None)),
             frame_clock_mode: false,
             frame_time_cell: Rc::new(Cell::new(0.0)),
             combined_ff: Rc::new(Cell::new(false)),
@@ -496,13 +505,93 @@ impl GtkPixelsIOHandler {
         });
     }
 
-    fn toggle_fullscreen(&self, toasts: &mut Vec<String>) {
-        let is_fullscreen = self
-            .window
+    fn is_fullscreen(&self) -> bool {
+        self.window
             .window()
-            .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-            .unwrap_or(false);
-        if is_fullscreen {
+            .is_some_and(|window| window.state().contains(gdk::WindowState::FULLSCREEN))
+    }
+
+    fn resize_window(&self, (width, height): (i32, i32)) {
+        if self.is_fullscreen() {
+            return;
+        }
+        let panel_width = if self.debug_active.get() {
+            (PANEL_WIDTH * 2.0) as i32
+        } else {
+            0
+        };
+        let width = width + panel_width;
+        if self.hyprland_wayland {
+            // Hyprland resizes floating Wayland windows to satisfy size hints.
+            // Clear them after the configure exchange so manual resizing still works.
+            self.clear_resize_hints();
+            let size = gdk::Geometry::new(
+                width,
+                height,
+                width,
+                height,
+                0,
+                0,
+                0,
+                0,
+                0.0,
+                0.0,
+                gdk::Gravity::NorthWest,
+            );
+            self.window.set_geometry_hints(
+                None::<&gtk::Widget>,
+                Some(&size),
+                gdk::WindowHints::MIN_SIZE | gdk::WindowHints::MAX_SIZE,
+            );
+            let window = self.window.downgrade();
+            let timeout = self.resize_hint_timeout.clone();
+            let source = glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                timeout.borrow_mut().take();
+                if let Some(window) = window.upgrade() {
+                    window.set_geometry_hints(
+                        None::<&gtk::Widget>,
+                        None,
+                        gdk::WindowHints::empty(),
+                    );
+                }
+            });
+            *self.resize_hint_timeout.borrow_mut() = Some(source);
+        }
+        self.window.resize(width, height);
+    }
+
+    fn clear_resize_hints(&self) {
+        if let Some(source) = self.resize_hint_timeout.borrow_mut().take() {
+            source.remove();
+            self.window
+                .set_geometry_hints(None::<&gtk::Widget>, None, gdk::WindowHints::empty());
+        }
+    }
+
+    fn resize_for_display_settings(&mut self) {
+        let (width, height) =
+            window_size_for_scale(self.window_scale.get(), self.correct_aspect_ratio.get());
+        let size = (width as i32, height as i32);
+        if self.debug_active.get() {
+            self.size_before_debug = Some(size);
+        }
+        self.resize_window(size);
+    }
+
+    fn change_window_scale(&mut self, step: i32, toasts: &mut Vec<String>) {
+        let current_scale = self.window_scale.get();
+        let scale = (current_scale as i32 + step).clamp(1, 6) as u32;
+        if scale != current_scale {
+            self.window_scale.set(scale);
+            self.resize_for_display_settings();
+            toasts.push(format!("{scale}x scale"));
+            self.save_display_settings();
+        }
+    }
+
+    fn toggle_fullscreen(&self, toasts: &mut Vec<String>) {
+        self.clear_resize_hints();
+        if self.is_fullscreen() {
             self.window.unfullscreen();
             let _ = self.menu.show_for_gtk_window(&self.window);
             self.menu_items.fullscreen.set_checked(false);
@@ -900,41 +989,11 @@ impl IOHandler for GtkPixelsIOHandler {
                 toasts.push("CRT scanlines OFF".into());
             }
         }
-        if self.scale_up_flag.get() {
-            self.scale_up_flag.set(false);
-            let s = self.window_scale.get();
-            if s < 6 {
-                self.window_scale.set(s + 1);
-                let is_fullscreen = self
-                    .window
-                    .window()
-                    .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-                    .unwrap_or(false);
-                if !is_fullscreen {
-                    let (w, h) = window_size_for_scale(s + 1, self.correct_aspect_ratio.get());
-                    self.window.resize(w as i32, h as i32);
-                }
-                toasts.push(format!("{}x scale", s + 1));
-                self.save_display_settings();
-            }
+        if self.scale_up_flag.replace(false) {
+            self.change_window_scale(1, &mut toasts);
         }
-        if self.scale_down_flag.get() {
-            self.scale_down_flag.set(false);
-            let s = self.window_scale.get();
-            if s > 1 {
-                self.window_scale.set(s - 1);
-                let is_fullscreen = self
-                    .window
-                    .window()
-                    .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-                    .unwrap_or(false);
-                if !is_fullscreen {
-                    let (w, h) = window_size_for_scale(s - 1, self.correct_aspect_ratio.get());
-                    self.window.resize(w as i32, h as i32);
-                }
-                toasts.push(format!("{}x scale", s - 1));
-                self.save_display_settings();
-            }
+        if self.scale_down_flag.replace(false) {
+            self.change_window_scale(-1, &mut toasts);
         }
 
         if self.menu_items.scaling.is_checked() != self.pixel_perfect.get() {
@@ -1024,48 +1083,12 @@ impl IOHandler for GtkPixelsIOHandler {
                 } else {
                     toasts.push("Square pixels".into());
                 }
-                let is_fullscreen = self
-                    .window
-                    .window()
-                    .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-                    .unwrap_or(false);
-                if !is_fullscreen {
-                    let (w, h) = window_size_for_scale(self.window_scale.get(), val);
-                    self.window.resize(w as i32, h as i32);
-                }
+                self.resize_for_display_settings();
                 self.save_display_settings();
             } else if *id == self.menu_ids.scale_up {
-                let s = self.window_scale.get();
-                if s < 6 {
-                    self.window_scale.set(s + 1);
-                    let is_fullscreen = self
-                        .window
-                        .window()
-                        .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-                        .unwrap_or(false);
-                    if !is_fullscreen {
-                        let (w, h) = window_size_for_scale(s + 1, self.correct_aspect_ratio.get());
-                        self.window.resize(w as i32, h as i32);
-                    }
-                    toasts.push(format!("{}x scale", s + 1));
-                    self.save_display_settings();
-                }
+                self.change_window_scale(1, &mut toasts);
             } else if *id == self.menu_ids.scale_down {
-                let s = self.window_scale.get();
-                if s > 1 {
-                    self.window_scale.set(s - 1);
-                    let is_fullscreen = self
-                        .window
-                        .window()
-                        .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-                        .unwrap_or(false);
-                    if !is_fullscreen {
-                        let (w, h) = window_size_for_scale(s - 1, self.correct_aspect_ratio.get());
-                        self.window.resize(w as i32, h as i32);
-                    }
-                    toasts.push(format!("{}x scale", s - 1));
-                    self.save_display_settings();
-                }
+                self.change_window_scale(-1, &mut toasts);
             } else if let Some(path) = self
                 .menu_items
                 .recent_items
@@ -1087,35 +1110,17 @@ impl IOHandler for GtkPixelsIOHandler {
         if toggle_debug {
             let now_active = !self.debug_active.get();
             self.debug_active.set(now_active);
+            self.menu_items.debug_view.set_checked(now_active);
             if now_active {
-                self.menu_items.debug_view.set_checked(true);
-                let is_fullscreen = self
-                    .window
-                    .window()
-                    .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-                    .unwrap_or(false);
-                if !is_fullscreen {
-                    let (w, h) = window_size_for_scale(
-                        self.window_scale.get(),
-                        self.correct_aspect_ratio.get(),
-                    );
-                    let panel_extra = (PANEL_WIDTH * 2.0) as i32;
-                    self.window.resize(w as i32 + panel_extra, h as i32);
+                if !self.is_fullscreen() {
+                    let size = self.window.size();
+                    self.size_before_debug = Some(size);
+                    self.resize_window(size);
                 }
             } else {
                 *self.debug_snapshot.borrow_mut() = None;
-                self.menu_items.debug_view.set_checked(false);
-                let is_fullscreen = self
-                    .window
-                    .window()
-                    .map(|gw| gw.state().contains(gdk::WindowState::FULLSCREEN))
-                    .unwrap_or(false);
-                if !is_fullscreen {
-                    let (w, h) = window_size_for_scale(
-                        self.window_scale.get(),
-                        self.correct_aspect_ratio.get(),
-                    );
-                    self.window.resize(w as i32, h as i32);
+                if let Some(size) = self.size_before_debug.take() {
+                    self.resize_window(size);
                 }
             }
         }
