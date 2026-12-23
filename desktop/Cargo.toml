@@ -23,7 +23,10 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 ringbuf = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 shrust = "0.0.7"
-muda = "0.19.2"
+# default-features off drops the libxdo dep (Linux; only used for the
+# Copy/Cut/Paste predefined menu items, which we don't use) so the build
+# doesn't require xdotool to be installed.
+muda = { version = "0.19.2", default-features = false, features = ["gtk"] }
 egui = "0.34"
 egui-wgpu = "0.34"
 egui-winit = "0.34"
